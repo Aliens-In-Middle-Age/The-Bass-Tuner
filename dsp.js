@@ -71,6 +71,11 @@ function analyze(y, fs, { lo = 28, hi = 420, prev = 0 } = {}) {
     if (!best || score > best.score) best = { f, score };
   }
   if (!best || best.score < .45) return null;
+  // 電源ハム（50/60Hz とその倍音）の大きさ。弦の成分と重ならない所に2本以上（または 50/60Hz そのものが）見えたら、ハムがあるとみなす
+  const hum = [50, 60].map(h => {
+    const v = []; let first = false; for (let k = 1; k <= 9; k++) { const f = h * k, n = Math.max(1, Math.round(f / best.f)); if (Math.abs(f - n * best.f) * T < 5) continue; const c = Math.round(f / hz), m = Math.max(M[c - 1], M[c], M[c + 1]); if (m > 5 * floorAt(f) && m >= M[c - 3] && m >= M[c + 3]) { v.push(m); first ||= k == 1; } }
+    return { h, a: v.length > 1 || first ? Math.max(...v) : 0 };
+  });
   // 3. 各倍音の周波数を精密に求める。f_n = n·f1·(1 + 硬さによるずれ)
   const obs = [];
   for (let n = 1; n <= 12 && n * best.f < Math.min(1050, fs * .38); n++) {
@@ -85,7 +90,8 @@ function analyze(y, fs, { lo = 28, hi = 420, prev = 0 } = {}) {
     // すぐ隣にハムなど別の音があれば、その分も誤差に入れる（窓そのものの裾は 0.03 ほど）
     let near = 0; for (let d = 2.3; d <= 5; d += .1) for (const s of [-1, 1]) near = Math.max(near, M[Math.max(0, Math.round((f + s * d / T) / hz))]);
     near /= Math.exp(A); const noise = CENT * (.45 / snr + (near > .04 ? .12 * near : 0)) / T / f; // 雑音による誤差（セント）
-    obs.push({ n, snr, c: CENT * Math.log(f / (n * best.f)), s: Math.hypot(noise, n == 1 ? .01 : .3) }); // 倍音は実際の弦では理論から少しずれるので、聞こえる限り基音を優先する
+    let mains = 0; for (const { h, a } of hum) { const k = Math.round(f / h); if (a && k && k <= 12 && Math.abs(f - k * h) * T < 3.5) mains += CENT * (Math.abs(f - k * h) * T < 1.9 ? .25 : .06) * a / Math.exp(A) / T / f; }
+    obs.push({ n, snr, c: CENT * Math.log(f / (n * best.f)), s: Math.hypot(noise, mains, n == 1 ? .01 : .3) }); // 倍音は実際の弦では理論から少しずれるので、聞こえる限り基音を優先する
   }
   if (!obs.length) return null;
   // 4. c = x + K(n²−1) を重み付き最小二乗で解く。x が基音のずれ、K が弦の硬さ
